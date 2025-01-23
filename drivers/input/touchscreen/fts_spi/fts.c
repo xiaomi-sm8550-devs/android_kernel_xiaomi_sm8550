@@ -2584,6 +2584,54 @@ static int fts_set_report_rate(struct fts_ts_info *info, u32 rate)
 	return res;
 }
 
+/*
+ * The report rate is selected by the game mode byte of the game mode command,
+ * which always carries the touch tuning as well.
+ */
+static int fts_write_game_mode(struct fts_ts_info *info)
+{
+	u8 cmd[GAME_MODE_CMD_SIZE];
+	int res;
+
+	memcpy(cmd, info->board->game_mode_cmd, sizeof(cmd));
+	if (info->high_report_rate)
+		cmd[2] = GAME_MODE_RATE_480HZ;
+
+	res = fts_write_dma_safe(cmd, ARRAY_SIZE(cmd));
+	if (res < OK) {
+		logError(1, "%s %s: write failed: %08X\n", tag, __func__, res);
+		return -EIO;
+	}
+
+	return 0;
+}
+
+static int fts_set_high_report_rate(struct fts_ts_info *info, bool enable)
+{
+	int res = 0;
+
+	if (info->enable_touch_raw)
+		return -EOPNOTSUPP;
+
+	mutex_lock(&info->cmd_update_mutex);
+	info->high_report_rate = enable;
+	/* While asleep, the resume work applies it */
+	if (info->resume_bit && !info->sensor_sleep)
+		res = fts_write_game_mode(info);
+	mutex_unlock(&info->cmd_update_mutex);
+
+	return res;
+}
+
+/* A chip reset falls back to the normal report rate */
+static void fts_restore_high_report_rate(struct fts_ts_info *info)
+{
+	mutex_lock(&info->cmd_update_mutex);
+	if (info->high_report_rate && info->resume_bit && !info->sensor_sleep)
+		fts_write_game_mode(info);
+	mutex_unlock(&info->cmd_update_mutex);
+}
+
 static const char *fts_get_config(struct fts_ts_info *info);
 
 int fts_enable_touch_delta(bool en)
@@ -5427,6 +5475,7 @@ static int fts_mode_handler(struct fts_ts_info *info, int force)
 		info->mode |= (SCAN_MODE_ACTIVE << 24);
 		MODE_ACTIVE(info->mode, settings[0]);
 #endif
+		fts_restore_high_report_rate(info);
 		setSystemResetedUp(0);
 		break;
 
@@ -5464,6 +5513,8 @@ static int fts_set_cur_value(void *private, enum touch_mode mode, int value)
 	case TOUCH_MODE_NONUI_MODE:
 		fts_info->nonui_status = value;
 		break;
+	case TOUCH_MODE_REPORT_RATE:
+		return fts_set_high_report_rate(fts_info, value);
 	default:
 		logError(1,
 			 "handler got mode %d with value %d, not implemented",
@@ -5490,6 +5541,8 @@ static int fts_get_mode_value(void *private, enum touch_mode mode)
 		return fts_info->fod_longpress_gesture_enabled;
 	case TOUCH_MODE_NONUI_MODE:
 		return fts_info->nonui_status;
+	case TOUCH_MODE_REPORT_RATE:
+		return fts_info->high_report_rate;
 	default:
 		logError(1, "handler got mode %d, not implemented", mode);
 		return -EINVAL;
@@ -5609,6 +5662,7 @@ static void fts_resume_work(struct work_struct *work)
 		fts_write_charge_status(info->charging_status);
 #endif
 	info->sensor_sleep = false;
+	fts_restore_high_report_rate(info);
 
 #ifdef FTS_VSYNC_MODE_ENABLE
 	if (info->board->support_vsync_mode)
@@ -6314,6 +6368,45 @@ err_pinctrl_get:
 	return retval;
 }
 
+/* Read the default level of a tuning table, each level having count values */
+static void parse_game_mode_tuning(struct device_node *np, const char *name,
+				   u8 *out, int count)
+{
+	char def_name[48];
+	u32 level, val;
+	int i;
+
+	snprintf(def_name, sizeof(def_name), "%s-def", name);
+	if (of_property_read_u32(np, def_name, &level) || !level)
+		return;
+
+	for (i = 0; i < count; i++) {
+		if (of_property_read_u32_index(np, name,
+					       (level - 1) * count + i, &val))
+			return;
+		out[i] = val;
+	}
+}
+
+static void parse_game_mode_dt(struct device_node *np,
+			       struct fts_hw_platform_data *bdata)
+{
+	static const u8 default_cmd[GAME_MODE_CMD_SIZE] = {
+		0xC0, 0x05, 0x00, 0x00, 0x78, 0x0F, 0x06, 0x0F, 0x01, 0x06
+	};
+	u8 *cmd = bdata->game_mode_cmd;
+	u32 val;
+
+	memcpy(cmd, default_cmd, sizeof(default_cmd));
+	if (!of_property_read_u32(np, "fts,touch-gamemode-reg", &val))
+		cmd[1] = val;
+
+	parse_game_mode_tuning(np, "fts,touch-tap-sensitivity", &cmd[4], 1);
+	parse_game_mode_tuning(np, "fts,touch-tap-stability", &cmd[5], 1);
+	parse_game_mode_tuning(np, "fts,touch-follow-performance", &cmd[6], 3);
+	parse_game_mode_tuning(np, "fts,touch-aim-sensitivity", &cmd[9], 1);
+}
+
 /**
  * Retrieve and parse the hw information from the device tree node defined in the system.
  * the most important information to obtain are: IRQ and RESET gpio numbers, power regulator names
@@ -6394,6 +6487,7 @@ static int parse_dt(struct device *dev, struct fts_hw_platform_data *bdata)
 	bdata->support_thp_fw = of_property_read_bool(np, "fts,support-thp-fw");
 	bdata->support_vsync_mode =
 		of_property_read_bool(np, "fts,support-vsync-mode");
+	parse_game_mode_dt(np, bdata);
 
 	retval = of_property_read_u32(np, "fts,fod-lx", &bdata->fod_lx);
 	if (retval < 0)
@@ -7290,6 +7384,7 @@ static int fts_probe(struct spi_device *client)
 	}
 
 	mutex_init(&info->fod_mutex);
+	mutex_init(&info->cmd_update_mutex);
 	INIT_WORK(&info->resume_work, fts_resume_work);
 	INIT_WORK(&info->suspend_work, fts_suspend_work);
 	INIT_WORK(&info->sleep_work, fts_ts_sleep_work);

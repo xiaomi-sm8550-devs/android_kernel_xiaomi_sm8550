@@ -195,6 +195,8 @@
 #define GRIP_RECT_NUM 12
 #define GRIP_PARAMETER_NUM 8
 #define EXPERT_ARRAY_SIZE 3
+#define GAME_MODE_CMD_SIZE 10
+#define GAME_MODE_RATE_480HZ 1
 
 #define CONFIG_FTS_POWERSUPPLY_CB
 
@@ -266,6 +268,7 @@ struct fts_hw_platform_data {
 	u32 touch_aim_sensitivity[5];
 	u32 touch_tap_stability[5];
 	u32 touch_expert_array[6 * EXPERT_ARRAY_SIZE];
+	u8 game_mode_cmd[GAME_MODE_CMD_SIZE];
 #endif
 	bool support_fod;
 	bool support_thp;
@@ -443,6 +446,7 @@ struct fts_ts_info {
 	bool enable_thp_fw;
 	int vsync_fps;
 	int reprot_rate;
+	bool high_report_rate;
 	int clicktouch_count;
 	int clicktouch_num;
 	char *data_dump_buf;
