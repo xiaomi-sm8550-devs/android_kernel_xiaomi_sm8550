@@ -336,6 +336,7 @@ static int touch_mode_set(enum touch_mode mode, int value)
 {
 	struct xiaomi_touch_interface *interface;
 	enum touch_id requested_touch_id;
+	int i, err, ret;
 
 	// The following modes are not passed down to the touch driver
 	switch (mode) {
@@ -367,6 +368,19 @@ static int touch_mode_set(enum touch_mode mode, int value)
 			active_touch_id = requested_touch_id;
 		}
 		return 0;
+	case TOUCH_MODE_REPORT_RATE:
+		/* Not updated on fold changes, so set it on all panels */
+		ret = interfaces[active_touch_id] ? 0 : -EFAULT;
+		for (i = 0; i < TOUCH_ID_NUM; i++) {
+			interface = interfaces[i];
+			if (!interface || !interface->set_mode_value)
+				continue;
+			err = interface->set_mode_value(interface->private,
+							mode, value);
+			if (err)
+				ret = err;
+		}
+		return ret;
 	default:
 		break;
 	}
