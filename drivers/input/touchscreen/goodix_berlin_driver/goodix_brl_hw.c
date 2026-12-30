@@ -354,6 +354,10 @@ int brl_resume(struct goodix_ts_core *cd)
 
 #define GOODIX_GESTURE_CMD_BA	0x12
 #define GOODIX_GESTURE_CMD		0xA6
+/* A set bit disables the gesture */
+#define GOODIX_GESTURE_DOUBLE_TAP_BIT	0x80 /* data[0] */
+#define GOODIX_GESTURE_SINGLE_TAP_BIT	0x10 /* data[1] */
+#define GOODIX_GESTURE_FOD_BIT		0x20 /* data[1] */
 int brl_gesture(struct goodix_ts_core *cd, int gesture_type)
 {
 	struct goodix_ts_cmd cmd;
@@ -364,8 +368,15 @@ int brl_gesture(struct goodix_ts_core *cd, int gesture_type)
 	else
 		cmd.cmd = GOODIX_GESTURE_CMD;
 	cmd.len = 6;
-	cmd.data[0] = (gesture_type >> 0) & 0x01;
-	cmd.data[1] = (gesture_type >> 1) & 0x01;
+	cmd.data[0] = 0xFF;
+	cmd.data[1] = 0xFF;
+
+	if (gesture_type & GESTURE_DOUBLE_TAP)
+		cmd.data[0] &= ~GOODIX_GESTURE_DOUBLE_TAP_BIT;
+	if (gesture_type & GESTURE_SINGLE_TAP)
+		cmd.data[1] &= ~GOODIX_GESTURE_SINGLE_TAP_BIT;
+	if (gesture_type & GESTURE_FOD_PRESS)
+		cmd.data[1] &= ~GOODIX_GESTURE_FOD_BIT;
 
 	ret = cd->hw_ops->send_cmd(cd, &cmd);
 	if (ret)
